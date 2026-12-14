@@ -187,11 +187,13 @@ void ADC1_Init(void)
     // 2. Bật cảm biến nhiệt độ: ADC->CCR |= ADC_CCR_TSVREFE (Bit 23)
     ADC_CCR |= (1 << 23);
 
-    // 3. Chọn kênh 16: ADC1->SQR3 = 16
-    ADC1_SQR3 = 16;
+    // 3. Chọn kênh 18: trên STM32F411 cảm biến nhiệt độ nối vào ADC1_IN18 (RM0383, mục Temperature sensor).
+    //    (Code mẫu dùng kênh 16 theo STM32F405/F407; trên F411 cảm biến nhiệt nằm ở kênh 18.)
+    ADC1_SQR3 = 18;
 
-    // 4. Cấu hình thời gian lấy mẫu 480 cycles cho kênh 16: ADC1->SMPR1 |= (0b111 << 18)
-    ADC1_SMPR1 |= (0b111 << 18);
+    // 4. Thời gian lấy mẫu 480 cycles cho kênh 18: SMP18 = SMPR1[26:24]
+    //    (cảm biến nhiệt cần thời gian lấy mẫu >= 10 us)
+    ADC1_SMPR1 |= (0b111 << 24);
 
     // 5. Bật nguồn bộ ADC1: ADC1->CR2 |= ADC_CR2_ADON (Bit 0)
     ADC1_CR2 |= (1 << 0);
@@ -299,7 +301,7 @@ int main(void)
     // 3. In thông báo khởi động Firmware 02
     my_printf("\r\n======================================================================\r\n");
     my_printf("This is firmware 02\r\n");
-    my_printf("STM32 Temperature Sensor Initialized (Channel 16)\r\n");
+    my_printf("STM32 Temperature Sensor Initialized (Channel 18)\r\n");
     my_printf("Sampling period: 0.5s via TIM2 | Baudrate: 115200 bps\r\n");
     my_printf("======================================================================\r\n\r\n");
 
