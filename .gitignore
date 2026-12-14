@@ -1,0 +1,15 @@
+# STM32CubeIDE build output (regenerated on every build)
+Debug/
+Release/
+*.o
+*.d
+*.su
+*.cyclo
+*.elf
+*.map
+*.list
+*.bin
+*.hex
+
+# IDE local state
+.metadata/
