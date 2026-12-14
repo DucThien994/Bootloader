@@ -41,6 +41,11 @@
 #define APP_ADDRESS                 0x08000000
 #define ram_in_func                 __attribute__((section(".Function_in_Ram")))
 #define RX_BUFFER_SIZE              (48 * 1024)
+/* Timeout khi nhận firmware qua DMA (đếm vòng lặp polling, ~xấp xỉ ở HSI 16 MHz).
+ * Interrupt đang tắt nên không dùng được SysTick/timer: chỉ cần đủ dài cho người dùng
+ * bấm gửi file, và đủ ngắn để không treo mãi nếu file gửi thiếu byte. */
+#define RX_START_TIMEOUT_LOOPS      (40000000UL)  /* chờ byte đầu tiên: khoảng 30-60 s */
+#define RX_STALL_TIMEOUT_LOOPS      (8000000UL)   /* dừng giữa chừng: khoảng 5-10 s    */
 uint8_t rx_buf[RX_BUFFER_SIZE];
 #define CMD_BUF_SIZE                64
 char cmd_buf[CMD_BUF_SIZE];
@@ -310,7 +315,7 @@ void process_update(void)
         return;
     }
 
-    my_printf("\r\Received: %lu bytes\r\n", (unsigned long)fw_size);
+    my_printf("\r\nReceived: %lu bytes\r\n", (unsigned long)fw_size);
     my_printf("Ready to send new firmware by uart... \r\n");
     while (((USART1_SR >> 6) & 1) == 0);
 
@@ -340,14 +345,43 @@ void process_update(void)
     // Bật DMA2 Stream 2: Channel 4, MINC (Bit 10), Priority High (Bits 17:16 = 10b), EN (Bit 0)
     DMA2_S2CR = (4 << 25) | (2 << 16) | (1 << 10) | (1 << 0);
 
-    // Polling kiểm tra cờ hoàn tất nhận dữ liệu DMA (TCIF2: Bit 21 trong DMA2_LISR)
-    while (((DMA2_LISR >> 21) & 1) == 0);
+    // Polling cờ hoàn tất nhận dữ liệu DMA (TCIF2: Bit 21 trong DMA2_LISR).
+    // NDTR giảm dần khi DMA nhận byte; nếu NDTR đứng yên quá lâu thì người gửi đã dừng
+    // (file thiếu byte hoặc chưa gửi) -> huỷ update thay vì treo vĩnh viễn với interrupt tắt.
+    uint32_t last_ndtr = DMA2_S2NDTR;
+    uint32_t idle_loops = 0;
+    uint8_t rx_timeout = 0;
+    while (((DMA2_LISR >> 21) & 1) == 0)
+    {
+        uint32_t ndtr = DMA2_S2NDTR;
+        uint32_t limit = (ndtr == fw_size) ? RX_START_TIMEOUT_LOOPS : RX_STALL_TIMEOUT_LOOPS;
+        if (ndtr != last_ndtr)
+        {
+            last_ndtr = ndtr;
+            idle_loops = 0;
+        }
+        else if (++idle_loops > limit)
+        {
+            rx_timeout = 1;
+            break;
+        }
+    }
 
     // Nhận xong, tắt DMA và DMAR
     DMA2_S2CR &= ~(1 << 0);
     while ((DMA2_S2CR & (1 << 0)) != 0);
     USART1_CR3 &= ~(1 << 6);
     DMA2_LIFCR = (0x3D << 16);
+
+    if (rx_timeout)
+    {
+        my_printf("\r\nLoi: Timeout, chi nhan duoc %lu/%lu bytes. Huy update, Flash khong bi thay doi.\r\n",
+                  (unsigned long)(fw_size - DMA2_S2NDTR), (unsigned long)fw_size);
+        USART1_CR1 |= (1 << 5);
+        NVIC_ISER1 |= (1 << (37 - 32));
+        __asm volatile ("cpsie i");
+        return;
+    }
 
     // 5. Kiểm tra tính hợp lệ của Vector Table trước khi ghi đè Flash
     uint32_t initial_sp = *(uint32_t*)&rx_buf[0];
@@ -356,7 +390,7 @@ void process_update(void)
     // MSP phải nằm trong vùng RAM STM32F411 (0x20000000 - 0x20020000)
     // Reset_Handler phải nằm trong Flash (0x08000000 đến 0x08000000 + fw_size) và có bit Thumb (bit 0 = 1)
     if (initial_sp < 0x20000000 || initial_sp > 0x20020000 ||
-        reset_handler < 0x08000000 || reset_handler > (0x08000000 + fw_size) ||
+        reset_handler < 0x08000000 || reset_handler >= (0x08000000 + fw_size) ||
         (reset_handler & 1) == 0)
     {
         my_printf("\r\nLoi: Du lieu binary khong hop le (SP=0x%08lX, Reset=0x%08lX)! Huy nap de tranh brick board.\r\n",
